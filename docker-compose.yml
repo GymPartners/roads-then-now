@@ -1,0 +1,59 @@
+name: roads-then-now
+
+services:
+  # Static site + PMTiles over HTTP range requests. The only long-running service.
+  web:
+    image: caddy:2.10-alpine
+    container_name: roads-then-now
+    restart: unless-stopped
+    ports:
+      - "${ROADS_PORT:-4026}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web:/srv:ro
+      - ./data/tiles:/srv/tiles:ro
+
+  # One-shot processing containers, run by pipeline.sh via `docker compose run --rm`.
+  tools:
+    build:
+      context: .
+      dockerfile: docker/tools.Dockerfile
+    image: roads-then-now/tools:latest
+    profiles: ["pipeline"]
+    user: "${UID:-1000}:${GID:-1000}"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      FORCE: ${FORCE:-0}
+      YEARS: ${YEARS:-}
+    volumes:
+      - ./data:/data
+      - ./scripts:/scripts:ro
+    working_dir: /data
+
+  tippecanoe:
+    build:
+      context: .
+      dockerfile: docker/tippecanoe.Dockerfile
+    image: roads-then-now/tippecanoe:latest
+    profiles: ["pipeline"]
+    user: "${UID:-1000}:${GID:-1000}"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      FORCE: ${FORCE:-0}
+      YEARS: ${YEARS:-}
+    volumes:
+      - ./data:/data
+      - ./scripts:/scripts:ro
+    working_dir: /data
+
+  pmtiles:
+    image: protomaps/go-pmtiles:v1.30.3
+    profiles: ["pipeline"]
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./data:/data
+    working_dir: /data

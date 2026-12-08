@@ -1,0 +1,201 @@
+# Roads Then & Now
+
+The drivable road network of **Yorkshire and the North East of England** as it was in OpenStreetMap on
+**1 January of every year from 2012 to now**, with a year slider, "new that year" highlighting, and historic
+Ordnance Survey maps from the National Library of Scotland to compare against.
+
+- Self-hosted: Caddy serves static files and PMTiles over HTTP range requests. There's no tile server or database.
+- Everything runs in Docker: osmium, pyosmium/shapely, tippecanoe and go-pmtiles never touch the host.
+
+> **Caveat:** a road showing up as "new" means it was *added to OpenStreetMap* during the previous year.
+> In the early years especially, most of that is mappers filling in roads that already existed (2012–2014
+> and 2020–2021 had big mapping drives), not new construction. Treat "new" as "new on the map".
+
+## What's where
+
+```
+docker-compose.yml        web (Caddy, always on) + tools / tippecanoe / pmtiles (pipeline only)
+pipeline.sh               single entry point (see below); Makefile has shortcuts
+Caddyfile                 static hosting, range requests, cache headers
+.env                      OSM login for Geofabrik + START_YEAR (git-ignored; see .env.example)
+docker/                   tools.Dockerfile (osmium-tool 1.18, pyosmium 4, shapely 2.1, Geofabrik
+                          oauth client), tippecanoe.Dockerfile (felt/tippecanoe 2.79.0)
+scripts/
+  lib.sh                  logging, timing, skip-if-built/--force, drivable highway list, year list
+  00_download.sh          Geofabrik internal-server download (+ public .poly files)
+  01_boundary.py          union of the region .poly files -> boundary.geojson/.poly
+  02_merge_clip.sh        merge history files (pairwise) and clip to the boundary
+  03_snapshots.sh         1 January snapshot per year -> drivable roads only, clipped
+  04_diff.py              new / upgraded detection, first_year + upgraded_year tracking
+  05_tiles.sh             tippecanoe -> tiles/roads-YYYY.pmtiles
+  06_manifest.py          tiles/years.json for the frontend
+  07_report.py            sizes, disk use, A1(M) check
+web/                      index.html, app.js, style.css, config.js, config.local.js (your MapTiler key, git-ignored),
+                          vendor/ (MapLibre 5.24.0, pmtiles 4.5.0, @protomaps/basemaps 5.7.2, fonts, sprite)
+data/                     git-ignored working data (see "Disk space")
+  raw/ work/ snapshots/ geojson/ state/ logs/ tiles/
+```
+
+## 1. Getting the Geofabrik history files
+
+Full-history extracts (`.osh.pbf`) contain mappers' user names, so Geofabrik only offers them on its internal
+server to logged-in OpenStreetMap users. Geofabrik has no "north-east" extract. The region is these seven
+county extracts (Teesside is split between north-yorkshire and durham):
+
+`north-yorkshire  west-yorkshire  south-yorkshire  east-yorkshire-with-hull  durham  northumberland  tyne-and-wear`
+
+**Automatic:** put your OSM login in `.env`:
+
+```
+OSM_USERNAME=you@example.com      # email or OSM display name
+OSM_PASSWORD=...
+```
+
+The download step runs Geofabrik's `oauth_cookie_client.py` (pinned commit, inside the tools container),
+gets a cookie valid for about 48 hours and fetches the seven files. The password goes through a private temp file,
+never the command line. If you signed up to OSM with Google or GitHub, set a password in your OSM settings first.
+
+**Manual:** log in at <https://osm-internal.download.geofabrik.de/> and download
+`europe/united-kingdom/england/<county>-internal.osh.pbf` for each county into `data/raw/`. The pipeline
+skips the download for any file already there. The `.poly` boundary files are public and fetched automatically.
+
+User metadata (user names, IDs, changesets) is stripped at the merge step, so it never reaches the snapshots or tiles.
+
+## 2. Running the pipeline
+
+```bash
+cp .env.example .env        # then fill in the OSM login (or drop files into data/raw/)
+./pipeline.sh               # everything, end to end
+```
+
+| Option | Effect |
+|---|---|
+| `--force` | rebuild outputs that already exist (downloads in `data/raw/` are kept unless you delete them) |
+| `--from STEP` | start at a step: `download merge snapshots diff tiles basemap manifest report` |
+| `--only STEP` | run just one step |
+| `--years 2018-2020` | limit the yearly steps; also `--years 2019,2021` |
+| `--no-basemap` | skip the Protomaps basemap download |
+
+Every step is idempotent: it skips outputs that already exist, writes to `*.part.*` and renames when finished,
+so an interrupted run never leaves a half-written file that looks complete. Each run logs with timings to
+`data/logs/pipeline-*.log`. Shortcuts: `make pipeline`, `make force`, `make report`, `make serve`.
+
+### What each step does
+
+1. **download**: the seven `*-internal.osh.pbf` files plus `.poly` files.
+2. **merge**: unions the `.poly` files into one boundary and runs `osmium merge --with-history`. The merge is
+   pairwise because merging all seven at once needs about 7 GB of RAM. Then
+   `osmium extract --with-history -s complete_ways` clips to the boundary, keeping version and timestamp only.
+3. **snapshots**: for each year, `osmium time-filter region.osh.pbf YYYY-01-01T00:00:00Z`, then
+   `osmium tags-filter w/highway=<drivable>`, then a second boundary clip. The second clip is needed because history
+   extracts carry old versions of ways that were elsewhere at the time (one had a 2012 version in Oslo).
+   Drivable means motorway, trunk, primary, secondary and tertiary (plus their `_link`s), unclassified,
+   residential, living_street, service and road. Footways, paths, cycleways, bridleways, steps, tracks, busways
+   and construction are left out.
+4. **diff**: compares each year with the previous year. A way is the **same road** if one of these holds:
+   - its way ID existed;
+   - at least 80% of its nodes were on last year's roads (it was split, joined or re-tagged);
+   - at least 80% of its length lies within 10 m of last year's roads (it was redrawn with a new ID).
+
+   Anything else is **new** (`is_new=true`, `change="new"`). A same road whose class went up (e.g. trunk →
+   motorway) is `change="upgraded"`. Each road also carries `first_year` (the first snapshot it was in,
+   inherited through splits and redraws) and `upgraded_year` (the snapshot of its latest upgrade).
+   2012 is the baseline: nothing in it is "new".
+5. **tiles**: tippecanoe at zoom 6–15, one layer `roads`. It keeps `highway name ref maxspeed oneway bridge tunnel`
+   plus `class osm_id first_year upgraded_year is_new change`. Each feature has its own minzoom by class
+   (motorway/trunk z6 down to service roads z13; new and upgraded roads 2 zooms earlier), so nothing is
+   dropped to fit tile limits.
+6. **basemap**: `pmtiles extract` of the latest daily Protomaps planet build, limited to the boundary
+   (z0–15, about 280 MB). Only the tiles in our area are downloaded.
+7. **manifest**: `tiles/years.json` (years, sizes, counts of new and upgraded ways) and `tiles/boundary.geojson`.
+8. **report**: sizes, disk use, and the A1(M) check below.
+
+## 3. Disk space and run time
+
+Measured on a 4-core mini PC with 8 GB RAM, October 2026, 15 years (2012–2026):
+
+| | Size | Time |
+|---|---|---|
+| Download (7 history files) | 517 MB | ~13 min at ~0.7 MB/s from Geofabrik |
+| Merge + clip (`work/`) | ~780 MB (merged + region history) | ~3 min, peak 1.4 GB RAM |
+| Snapshots (`snapshots/`) | 10–29 MB per year, ~300 MB total | ~15–25 s per year |
+| Diff (`geojson/`, `state/`) | 75–200 MB per year, ~2 GB total (intermediate) | ~1–2 min per year, peak ~0.8 GB RAM |
+| Tiles (`tiles/`) | see report below | ~30–60 s per year |
+| Basemap | ~280 MB | a few minutes |
+
+The `geojson/` folder is only an intermediate for tippecanoe. You can delete it once the tiles are built, but the
+`state/` files must stay, because the next year's diff needs them.
+
+## 4. Serving the site
+
+```bash
+docker compose up -d web        # http://<host>:4026/
+```
+
+Caddy serves `web/` with `data/tiles/` mounted at `/tiles`. `file_server` supports HTTP range requests natively,
+and pmtiles.js reads only the byte ranges it needs. App files are served `no-cache`, so edits show up
+immediately.
+
+**Historic maps:** NLS serves its georeferenced OS maps through MapTiler Cloud. Create a free key at
+<https://cloud.maptiler.com/account/keys/> (free tier: non-commercial, 100k tile requests a month), restrict it to the site's
+address under *Allowed HTTP origins*, and put it in `web/config.local.js` (git-ignored) as
+`window.ROADS_CONFIG.maptilerKey = "your-key";`. The layers (all of
+Great Britain, licence CC BY 3.0, attribution to NLS required) are:
+
+| Layer | MapTiler id |
+|---|---|
+| OS one-inch 'Hills' edition, 1885–1903 | `uk-osgb63k1885` |
+| OS six-inch, 1888–1913 | `uk-osgb10k1888` |
+| OS 1900s multi-scale | `uk-osgb1888` |
+| OS 1920s–1940s multi-scale | `uk-osgb1919` |
+| OS 1:25,000 Provisional, 1937–1961 | `uk-osgb25k1937` |
+| OS one-inch 7th Series, 1955–1961 | `uk-osgb63k1955` |
+
+The six-inch **first** edition (1840s–80s) for England is only in NLS's own viewer. NLS doesn't publish a tile
+service for it, so it isn't included. Other XYZ layers can be added under `extraOverlays` in `config.js`.
+
+The historic overlays are the only part that needs the internet at view time. Roads, basemap, fonts and
+libraries are all served locally.
+
+## 5. Adding more years
+
+Each January (any time after 1 January), run:
+
+```bash
+./pipeline.sh --refresh
+```
+
+This deletes the old history downloads and merged history, downloads fresh ones and re-merges them. It then builds only
+what's missing: the new year's snapshot, diff (which needs only the previous year's `state/`) and tiles. The
+manifest then picks the new year up, and the slider extends automatically. Past years are untouched.
+
+To go further back, set `START_YEAR` in `.env` (OSM in this region is thin before about 2010) and run
+`./pipeline.sh --force --from snapshots`, since every year's `first_year` depends on the baseline.
+
+## 6. Using the map
+
+- Year slider, ‹ › buttons, keyboard arrows, or ▶ to play through the years.
+- **New that year** (pink) and **Upgraded** (teal) highlights are togglable. The other roads fade slightly while
+  highlights are on.
+- **Historic map** with an opacity slider.
+- **Compare side by side**: a second synced map with a draggable divider. Use Left/Right to choose which side
+  the controls edit; each side can be any year, any historic map, or both (e.g. 1885 OS vs 2026 roads, or 2012
+  vs 2026).
+- Click or tap a road for its name, ref, class, first snapshot year, upgrade year, and a link to its OSM history.
+- On phones the controls are a bottom sheet; tap the grab bar to expand it.
+
+## 7. Verification: the A1(M) Leeming to Barton upgrade
+
+Run `./pipeline.sh --only report` for the table. See "Results" below for the figures at build time.
+
+## Attribution
+
+- Road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL, via
+  [Geofabrik](https://www.geofabrik.de/).
+- Basemap: [Protomaps](https://protomaps.com), © OpenStreetMap.
+- Historic maps © [National Library of Scotland](https://maps.nls.uk/), CC BY 3.0, via MapTiler.
+
+## Licence
+
+Code: [GNU AGPLv3](LICENSE). Road data and the tiles built from it: © OpenStreetMap contributors,
+[ODbL](https://opendatacommons.org/licenses/odbl/). Historic maps: © National Library of Scotland, CC BY 3.0, via MapTiler.

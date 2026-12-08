@@ -1,0 +1,4 @@
+.env
+data/
+web/config.local.js
+PLAN.md

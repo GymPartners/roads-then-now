@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1d2733">
+  <title>Roads Then &amp; Now</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d2733'/%3E%3Cpath d='M6 26 L14 6 M26 26 L18 6' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M16 9v3M16 16v3M16 23v3' stroke='%23ff1493' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="maps">
+    <div id="mapA" class="map"></div>
+    <div id="mapB" class="map" hidden></div>
+    <div id="divider" hidden><button id="handle" type="button" aria-label="Drag to compare">⟷</button></div>
+    <div id="sideTags" hidden><span id="tagA"></span><span id="tagB"></span></div>
+  </div>
+
+  <header id="titlebar">
+    <h1>Roads Then &amp; Now</h1>
+    <button id="infoBtn" type="button" aria-label="About this map">i</button>
+  </header>
+
+  <section id="panel" aria-label="Map controls">
+    <button id="sheetToggle" type="button" aria-expanded="true" aria-controls="panelBody"><span></span><em id="sheetLabel">Hide options</em></button>
+
+    <div id="sideSwitch" class="segmented" hidden role="tablist" aria-label="Side being edited">
+      <button type="button" data-side="A" class="on" role="tab">◧ Left</button>
+      <button type="button" data-side="B" role="tab">Right ◨</button>
+    </div>
+
+    <div class="yearRow">
+      <button id="prevYear" type="button" class="icon" aria-label="Previous year">‹</button>
+      <div class="yearBlock">
+        <div id="yearLabel">–</div>
+        <div id="yearSub">Loading…</div>
+      </div>
+      <button id="nextYear" type="button" class="icon" aria-label="Next year">›</button>
+      <button id="play" type="button" class="icon" aria-label="Play through the years">▶</button>
+    </div>
+    <input id="year" type="range" min="2012" max="2026" step="1" value="2026" aria-label="Year">
+    <div id="yearTicks"></div>
+
+    <div id="panelBody">
+      <div class="row toggles">
+        <label class="chip"><input type="checkbox" id="showRoads" checked> Roads</label>
+        <label class="chip"><input type="checkbox" id="showNew" checked><i class="sw new"></i> New that year</label>
+        <label class="chip"><input type="checkbox" id="showUp" checked><i class="sw up"></i> Upgraded</label>
+      </div>
+
+      <div class="row">
+        <label for="overlay" class="lbl">Historic map</label>
+        <select id="overlay"></select>
+      </div>
+      <div class="row" id="opacityRow">
+        <label for="opacity" class="lbl">Opacity</label>
+        <input id="opacity" type="range" min="0" max="100" value="75">
+        <output id="opacityOut">75%</output>
+      </div>
+      <p id="keyNote" class="note" hidden>Historic maps need a free MapTiler key in <code>config.local.js</code>.</p>
+
+      <div class="row">
+        <button id="compareBtn" type="button" class="wide">Compare side by side</button>
+      </div>
+
+      <details id="legend">
+        <summary>Key</summary>
+        <ul>
+          <li><i class="ln" style="--c:var(--motorway)"></i>Motorway</li>
+          <li><i class="ln" style="--c:var(--trunk)"></i>Trunk (primary route)</li>
+          <li><i class="ln" style="--c:var(--primary)"></i>A road</li>
+          <li><i class="ln" style="--c:var(--secondary)"></i>B road / secondary</li>
+          <li><i class="ln" style="--c:var(--tertiary)"></i>Tertiary</li>
+          <li><i class="ln" style="--c:var(--residential)"></i>Residential &amp; minor</li>
+          <li><i class="ln" style="--c:var(--other)"></i>Service &amp; other</li>
+          <li><i class="ln thick" style="--c:var(--new)"></i>New since previous 1 January</li>
+          <li><i class="ln thick" style="--c:var(--up)"></i>Same line, higher class</li>
+        </ul>
+      </details>
+    </div>
+
+    <p id="credits">
+      Roads © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL)
+      <span id="creditNls" hidden> · Historic maps © <a href="https://maps.nls.uk/" target="_blank" rel="noopener">NLS</a></span>
+    </p>
+  </section>
+
+  <dialog id="about">
+    <form method="dialog">
+      <h2>Roads Then &amp; Now</h2>
+      <p>Drivable roads in Yorkshire and the North East as they were in OpenStreetMap on 1 January of each year,
+        from 2012 to now, with historic Ordnance Survey maps from the National Library of Scotland.</p>
+      <p class="caveat"><strong>Caveat:</strong> a road appearing in a given year means it was <em>added to
+        OpenStreetMap</em> during the previous year. Especially in the early years, most of that is mappers filling
+        in roads that already existed, not new construction. Treat "new" as "new on the map".</p>
+      <p>A road is <strong>new</strong> when neither its OSM way, most of its nodes, nor a line within 10&nbsp;m existed
+        on the previous 1 January. <strong>Upgraded</strong> means the same line now has a higher class, e.g. trunk to motorway.</p>
+      <h3>Attribution</h3>
+      <p>Road data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap
+        contributors</a>, available under the Open Database Licence (ODbL), via
+        <a href="https://www.geofabrik.de/" target="_blank" rel="noopener">Geofabrik</a>.</p>
+      <p>Basemap: <a href="https://protomaps.com" target="_blank" rel="noopener">Protomaps</a>
+        © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>.</p>
+      <p id="aboutNls"></p>
+      <button type="submit" class="wide">Close</button>
+    </form>
+  </dialog>
+
+  <div id="caveatBanner" hidden>
+    <span><strong>Note:</strong> "new" roads include mapping activity, not just new construction, especially in the early years.</span>
+    <button id="caveatMore" type="button">More</button>
+    <button id="caveatClose" type="button" aria-label="Dismiss">✕</button>
+  </div>
+
+  <div id="error" hidden></div>
+
+  <script src="vendor/maplibre-gl.js"></script>
+  <script src="vendor/pmtiles.js"></script>
+  <script src="vendor/basemaps.js"></script>
+  <script src="config.js"></script>
+  <script src="config.local.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

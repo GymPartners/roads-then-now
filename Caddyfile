@@ -1,0 +1,23 @@
+# Static site + PMTiles. file_server handles HTTP range requests natively, so no tile server.
+:80 {
+	root * /srv
+
+	# Compress text assets only; PMTiles are read with byte ranges and their tiles are already gzipped.
+	@text path *.html *.js *.css *.json *.geojson
+	encode @text gzip
+
+	header /tiles/* {
+		Access-Control-Allow-Origin *
+		Access-Control-Expose-Headers "ETag, Content-Range, Accept-Ranges"
+	}
+	@pmtiles path /tiles/*.pmtiles
+	header @pmtiles Cache-Control "public, max-age=3600"
+
+	# App files and the year manifest revalidate on every load (cheap with ETags) so changes show
+	# up at once; pinned third-party files can be cached for a week.
+	@app path / /index.html /app.js /style.css /config.js /config.local.js /tiles/years.json /tiles/boundary.geojson
+	header @app Cache-Control "no-cache"
+	header /vendor/* Cache-Control "public, max-age=604800"
+
+	file_server
+}

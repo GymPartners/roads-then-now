@@ -5,17 +5,16 @@
 #   ./pipeline.sh --force            rebuild everything (except downloads already in data/raw)
 #   ./pipeline.sh --from diff        start at a step
 #   ./pipeline.sh --only tiles       run a single step
-#   ./pipeline.sh --years 2018-2020  limit the yearly steps (snapshots, diff, tiles) to some years
-#   ./pipeline.sh --no-basemap       skip the Protomaps basemap download
+#   ./pipeline.sh --years 2018-2020  limit the yearly steps (snapshots, diff) to some years
 #   ./pipeline.sh --refresh          fetch fresh history files (e.g. each January), then build only
 #                                    what's missing, such as the new year
 #
-# Steps: download merge snapshots diff tiles basemap manifest report
+# Steps: download merge snapshots diff versions tiles manifest report
 set -euo pipefail
 cd "$(dirname "$0")"
 
-STEPS=(download merge snapshots diff tiles basemap manifest report)
-FORCE=0 FROM="" ONLY="" YEARS_ARG="" BASEMAP=1 REFRESH=0
+STEPS=(download merge snapshots diff versions tiles manifest report)
+FORCE=0 FROM="" ONLY="" YEARS_ARG="" REFRESH=0
 
 while (( $# )); do
   case "$1" in
@@ -23,9 +22,8 @@ while (( $# )); do
     --from) FROM="$2"; shift ;;
     --only) ONLY="$2"; shift ;;
     --years) YEARS_ARG="$2"; shift ;;
-    --no-basemap) BASEMAP=0 ;;
     --refresh) REFRESH=1 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
   shift
@@ -61,25 +59,10 @@ step_download()  { run tools bash /scripts/00_download.sh; }
 step_merge()     { run tools bash /scripts/02_merge_clip.sh; }
 step_snapshots() { run tools bash /scripts/03_snapshots.sh; }
 step_diff()      { run tools python3 /scripts/04_diff.py; }
-step_tiles()     { run tippecanoe bash /scripts/05_tiles.sh; }
-step_manifest()  { run tools python3 /scripts/06_manifest.py; }
-step_report()    { run tools python3 /scripts/07_report.py; }
-
-step_basemap() {
-  local out=data/tiles/basemap.pmtiles
-  if (( ! BASEMAP )); then log "skip  basemap (--no-basemap)"; return; fi
-  if [[ "$FORCE" != "1" && -s "$out" ]]; then log "skip  basemap.pmtiles (exists; use --force to rebuild)"; return; fi
-  # Latest daily Protomaps planet build; only the tiles inside our boundary are downloaded (~280 MB).
-  local build
-  # (curl, not Python urllib: the build list rejects urllib's user agent with a 403)
-  build=$(run tools bash -c 'curl -fsSL https://build-metadata.protomaps.dev/builds.json | jq -r ".[-1].key"')
-  [[ "$build" == *.pmtiles ]] || { log "ERROR: could not find the latest Protomaps build"; exit 1; }
-  log "basemap: extracting from Protomaps build $build"
-  run pmtiles extract "https://build.protomaps.com/$build" /data/tiles/basemap.part.pmtiles \
-    --region=/data/work/boundary.geojson --maxzoom=15
-  mv -f data/tiles/basemap.part.pmtiles "$out"
-  log "done  basemap.pmtiles $(du -h "$out" | cut -f1)"
-}
+step_versions()  { run tools python3 /scripts/05_versions.py; }
+step_tiles()     { run tippecanoe bash /scripts/06_tiles.sh; }
+step_manifest()  { run tools python3 /scripts/07_manifest.py; }
+step_report()    { run tools python3 /scripts/08_report.py; }
 
 started=$SECONDS
 if (( REFRESH )); then

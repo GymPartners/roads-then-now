@@ -11,8 +11,9 @@ For every drivable way in year Y:
 A "same road" whose class went up (e.g. trunk -> motorway) is marked upgraded, and the year
 of its latest upgrade is carried forward like first_year.
 
-Writes /data/geojson/roads-YYYY.geojsonseq and /data/state/YYYY.tsv.gz (way_id, first_year, upgraded_year),
-which is all the next year needs besides its own snapshot, so runs can resume at any year.
+Writes /data/state/YYYY.tsv.gz (way_id, first_year, upgraded_year), which is all the next year needs
+besides its own snapshot, so runs can resume at any year, and /data/state/YYYY.stats.json (ways, new,
+upgraded). The versions step (05_versions.py) turns the snapshots + these tables into one tile input.
 """
 import gzip
 import json
@@ -28,7 +29,7 @@ import osmium
 import shapely
 from shapely import STRtree
 
-SNAP, OUT, STATE = Path("/data/snapshots"), Path("/data/geojson"), Path("/data/state")
+SNAP, STATE = Path("/data/snapshots"), Path("/data/state")
 MATCH_M = 10.0          # geometry match distance in metres
 MATCH_SHARE = 0.8       # share of nodes / length that must match an older road
 
@@ -145,12 +146,10 @@ def process(year, prev):
     t0 = time.time()
     cur = Year()
     stats = Counter()
-    OUT.mkdir(parents=True, exist_ok=True)
     STATE.mkdir(parents=True, exist_ok=True)
-    out_part = OUT / f"roads-{year}.part.geojsonseq"
     st_part = STATE / f"{year}.part.tsv.gz"
-    with open(out_part, "w") as out, gzip.open(st_part, "wt") as st:
-        for way_id, cls, tags, nodes, coords in read_ways(year):
+    with gzip.open(st_part, "wt") as st:
+        for way_id, cls, _tags, nodes, coords in read_ways(year):
             line = project(coords)
             change = ""
             if prev is None:
@@ -174,21 +173,12 @@ def process(year, prev):
                     stats["upgraded"] += 1
             cur.add(way_id, (first_year, cls, up_year), nodes, line)
             st.write(f"{way_id}\t{first_year}\t{up_year}\n")
-
-            minzoom = CLASSES[CLASS_NAMES[cls]][1]
-            if change:
-                minzoom = max(6, minzoom - 2)   # keep highlights visible further out
-            props = {"osm_id": way_id, "class": CLASS_NAMES[cls], **tags,
-                     "first_year": first_year, "is_new": change == "new", "change": change}
-            if up_year:
-                props["upgraded_year"] = up_year
-            out.write(json.dumps({
-                "type": "Feature", "tippecanoe": {"minzoom": minzoom}, "properties": props,
-                "geometry": {"type": "LineString", "coordinates": [[round(x, 6), round(y, 6)] for x, y in coords]},
-            }, separators=(",", ":"), ensure_ascii=False) + "\n")
+            if change == "new":
+                stats["new ways"] += 1
             stats["ways"] += 1
-    out_part.rename(OUT / f"roads-{year}.geojsonseq")
     st_part.rename(STATE / f"{year}.tsv.gz")
+    (STATE / f"{year}.stats.json").write_text(json.dumps(
+        {"ways": stats["ways"], "new": stats["new ways"], "upgraded": stats["upgraded"]}))
     log(f"done  diff {year}: " + ", ".join(f"{k} {v}" for k, v in stats.items()) + f" in {time.time() - t0:.0f}s")
     return cur.finish()
 
@@ -199,7 +189,7 @@ def main():
     years = sorted(int(y) for y in years.split())
     prev, rebuilt = None, False
     for year in years:
-        done = (OUT / f"roads-{year}.geojsonseq").exists() and (STATE / f"{year}.tsv.gz").exists()
+        done = (STATE / f"{year}.tsv.gz").exists() and (STATE / f"{year}.stats.json").exists()
         if done and not FORCE and not rebuilt:
             log(f"skip  diff {year} (exists; use --force to rebuild)")
             prev = None                      # loaded lazily if a later year needs it

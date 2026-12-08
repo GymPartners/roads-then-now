@@ -7,6 +7,12 @@ window.ROADS_CONFIG = {
   // Restrict the key to this site's address under "Allowed HTTP origins".
   maptilerKey: "",   // leave empty here; put your key in config.local.js (git-ignored)
 
+  // Background map: a MapLibre style URL. Its current-day road layers are hidden so they don't show
+  // through older years. Default: OpenFreeMap Positron (free, no key). "" = plain background.
+  // Road name labels use the style's fonts; they need "Noto Sans Regular". With "" they come from
+  // OpenFreeMap (set glyphs: "…/{fontstack}/{range}.pbf" to self-host them).
+  // basemapStyle: "https://tiles.openfreemap.org/styles/positron",
+
   // Where years.json and the .pmtiles files are served from (relative to the page).
   tilesBase: "tiles/",
 

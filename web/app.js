@@ -24,7 +24,10 @@
     secondary: [0.6, 1.3, 2.8, 7], tertiary: [0.4, 1, 2.3, 6], residential: [0.3, 0.6, 1.6, 4.5],
     other: [0.25, 0.4, 0.9, 2.6],
   };
-  const MAX_LOADED_YEARS = 4;
+  // Background map layers that show today's roads; the year layers replace them.
+  // Railways and piers stay.
+  const DROP_SOURCE_LAYERS = CFG.basemapDropLayers || ["transportation", "transportation_name"];
+  const KEEP_LAYERS = /^(railway|road_area_pier|road_pier)/;
 
   const store = {
     get(k, d) { try { const v = localStorage.getItem("rtn:" + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -34,7 +37,7 @@
   const protocol = new pmtiles.Protocol();
   maplibregl.addProtocol("pmtiles", protocol.tile);
 
-  let manifest, years, baseYear, overlays, boundary;
+  let manifest, years, baseYear, overlays, boundary, basemap;
   const maps = {};
   let sides, editing = "A", comparing = false, playTimer = null, syncing = false;
   const opts = Object.assign({ showNew: true, showUp: true }, store.get("opts", {}));
@@ -71,31 +74,53 @@
 
   const anchor = (id) => ({ id, type: "background", layout: { visibility: "none" }, paint: {} });
 
-  function buildStyle() {
+  // The background style (OpenFreeMap by default). null = plain background.
+  async function loadBasemap() {
+    const url = CFG.basemapStyle === undefined ? "https://tiles.openfreemap.org/styles/positron" : CFG.basemapStyle;
+    if (!url) return null;
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(6000) });   // never hang the page on it
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const style = await r.json();
+      // Make relative URLs in a self-hosted style absolute to the style, not this page.
+      const absUrl = (x) => (typeof x !== "string" || /^[a-z][a-z0-9+.-]*:/i.test(x) ? x
+        : new URL(x, new URL(url, location.href)).href.replace(/%7B/g, "{").replace(/%7D/g, "}"));
+      style.glyphs = absUrl(style.glyphs);
+      if (typeof style.sprite === "string") style.sprite = absUrl(style.sprite);
+      for (const src of Object.values(style.sources || {})) {
+        if (src.url) src.url = absUrl(src.url);
+        if (src.tiles) src.tiles = src.tiles.map(absUrl);
+      }
+      return style;
+    } catch (e) {
+      console.warn("Background map unavailable:", e.message || e);
+      return null;
+    }
+  }
+
+  // year: the year to draw first, so the map never flashes another year while it loads.
+  function buildStyle(year) {
     const style = {
       version: 8,
-      glyphs: abs("vendor/basemaps-assets/fonts/") + "{fontstack}/{range}.pbf",   // keep the braces unescaped
-      sprite: abs("vendor/basemaps-assets/sprites/v4/light"),
+      glyphs: (basemap && basemap.glyphs) || CFG.glyphs || "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
       sources: {},
       layers: [],
+      state: { year: { default: year } },
     };
     const base = [], labels = [];
-    if (manifest.basemap) {
-      style.sources.basemap = {
-        type: "vector",
-        url: "pmtiles://" + TILES + manifest.basemap,
-        attribution: '<a href="https://protomaps.com" target="_blank" rel="noopener">Protomaps</a>',
-      };
-      // Drop the basemap's current-day roads (the yearly layers replace them); keep rail, piers, runways.
-      const keep = /^roads_(rail|pier|runway|taxiway)/;
-      for (const l of basemaps.layers("basemap", basemaps.namedFlavor("light"), { lang: "en" })) {
-        if (l.id.startsWith("roads_") && !keep.test(l.id)) continue;
+    if (basemap) {
+      if (basemap.sprite) style.sprite = basemap.sprite;
+      Object.assign(style.sources, JSON.parse(JSON.stringify(basemap.sources)));
+      for (const l of JSON.parse(JSON.stringify(basemap.layers))) {
+        if (DROP_SOURCE_LAYERS.includes(l["source-layer"]) && !KEEP_LAYERS.test(l.id)) continue;
         (l.type === "symbol" ? labels : base).push(l);
       }
     } else {
       base.push({ id: "background", type: "background", paint: { "background-color": "#f2f1ed" } });
     }
     style.sources.boundary = { type: "geojson", data: maskGeoJSON() };
+    // ?v= changes when the file is rebuilt (each January), so no stale cached byte ranges get mixed in.
+    style.sources.roads = { type: "vector", url: "pmtiles://" + TILES + manifest.roads + "?v=" + encodeURIComponent(manifest.generated || "") };
     style.layers = [
       ...base,
       anchor("anchor-overlay"),
@@ -103,35 +128,43 @@
         paint: { "fill-color": "#eceae4", "fill-opacity": 0.6 } },
       { id: "edge", type: "line", source: "boundary", filter: ["==", ["get", "kind"], "edge"],
         paint: { "line-color": "#1d2733", "line-opacity": 0.4, "line-width": 1.2, "line-dasharray": [3, 2] } },
-      anchor("anchor-roads"),
+      ...roadLayers(),
       ...labels,
-      anchor("anchor-labels"),
+      roadLabels(),
     ];
     return style;
   }
 
-  // ---------- per-year road layers ----------
+  // ---------- road layers (one source, filtered by year) ----------
 
-  function addYear(map, y) {
-    const src = "roads-" + y;
-    if (map.getSource(src)) return;
-    const entry = yearEntry(y);
-    map.addSource(src, { type: "vector", url: "pmtiles://" + TILES + entry.file });
-    const common = { source: src, "source-layer": "roads", layout: { "line-cap": "round", "line-join": "round", "line-sort-key": sortExpr } };
+  // Each feature is one version of a road, there from year_from to year_to (9999 = still there).
+  const YEAR = ["global-state", "year"];
+  const inYear = ["all", ["<=", ["get", "year_from"], YEAR], [">=", ["get", "year_to"], YEAR]];
+  const isNew = ["==", ["get", "first_year"], YEAR];
+  const isUp = ["==", ["get", "upgraded_year"], YEAR];
+  const ROAD_LAYERS = ["roads:casing", "roads:line", "roads:up", "roads:new-glow", "roads:new", "roads:label"];
+
+  function roadLayers() {
+    const common = { source: "roads", "source-layer": "roads", layout: { "line-cap": "round", "line-join": "round", "line-sort-key": sortExpr } };
     const majors = ["in", ["get", "class"], ["literal", ["motorway", "trunk", "primary", "secondary"]]];
-    map.addLayer({ ...common, id: `${y}:casing`, type: "line", minzoom: 9, filter: majors,
-      paint: { "line-color": "#ffffff", "line-width": widthExpr(2), "line-opacity": 0.9 } }, "anchor-roads");
-    map.addLayer({ ...common, id: `${y}:line`, type: "line",
-      paint: { "line-color": colorExpr, "line-width": widthExpr() } }, "anchor-roads");
-    map.addLayer({ ...common, id: `${y}:up`, type: "line", filter: ["==", ["get", "change"], "upgraded"],
-      paint: { "line-color": UP, "line-width": widthExpr(2, 1.1) } }, "anchor-roads");
-    map.addLayer({ ...common, id: `${y}:new-glow`, type: "line", filter: ["==", ["get", "change"], "new"],
-      paint: { "line-color": NEW, "line-width": widthExpr(7, 1.2), "line-blur": 4, "line-opacity": 0.35 } }, "anchor-roads");
-    map.addLayer({ ...common, id: `${y}:new`, type: "line", filter: ["==", ["get", "change"], "new"],
-      paint: { "line-color": NEW, "line-width": widthExpr(1.6, 1.1) } }, "anchor-roads");
-    map.addLayer({
-      id: `${y}:label`, type: "symbol", source: src, "source-layer": "roads", minzoom: 13,
-      filter: ["any", ["has", "name"], ["has", "ref"]],
+    return [
+      { ...common, id: "roads:casing", type: "line", minzoom: 9, filter: ["all", inYear, majors],
+        paint: { "line-color": "#ffffff", "line-width": widthExpr(2), "line-opacity": 0.9 } },
+      { ...common, id: "roads:line", type: "line", filter: inYear,
+        paint: { "line-color": colorExpr, "line-width": widthExpr() } },
+      { ...common, id: "roads:up", type: "line", filter: ["all", inYear, isUp],
+        paint: { "line-color": UP, "line-width": widthExpr(2, 1.1) } },
+      { ...common, id: "roads:new-glow", type: "line", filter: ["all", inYear, isNew],
+        paint: { "line-color": NEW, "line-width": widthExpr(7, 1.2), "line-blur": 4, "line-opacity": 0.35 } },
+      { ...common, id: "roads:new", type: "line", filter: ["all", inYear, isNew],
+        paint: { "line-color": NEW, "line-width": widthExpr(1.6, 1.1) } },
+    ];
+  }
+
+  function roadLabels() {
+    return {
+      id: "roads:label", type: "symbol", source: "roads", "source-layer": "roads", minzoom: 13,
+      filter: ["all", inYear, ["any", ["has", "name"], ["has", "ref"]]],
       layout: {
         "symbol-placement": "line", "symbol-sort-key": sortExpr,
         "text-field": ["case", ["all", ["has", "ref"], ["!", ["has", "name"]]], ["get", "ref"],
@@ -140,16 +173,7 @@
         "text-max-angle": 30, "text-padding": 4,
       },
       paint: { "text-color": "#2b3440", "text-halo-color": "#ffffff", "text-halo-width": 1.6 },
-    }, "anchor-labels");
-    map._years.push(y);
-  }
-
-  const YEAR_LAYERS = ["casing", "line", "up", "new-glow", "new", "label"];
-
-  function removeYear(map, y) {
-    for (const l of YEAR_LAYERS) if (map.getLayer(`${y}:${l}`)) map.removeLayer(`${y}:${l}`);
-    if (map.getSource("roads-" + y)) map.removeSource("roads-" + y);
-    map._years = map._years.filter((v) => v !== y);
+    };
   }
 
   function setVis(map, id, on) {
@@ -184,26 +208,17 @@
     const map = maps[id], side = sides[id];
     if (!map || !map._ready) return;
     const y = side.year;
-    if (side.roads) addYear(map, y);
-    for (const v of map._years) {
-      const on = side.roads && v === y;
-      setVis(map, `${v}:casing`, on);
-      setVis(map, `${v}:line`, on);
-      setVis(map, `${v}:label`, on);
-      setVis(map, `${v}:up`, on && opts.showUp && v !== baseYear);
-      setVis(map, `${v}:new-glow`, on && opts.showNew && v !== baseYear);
-      setVis(map, `${v}:new`, on && opts.showNew && v !== baseYear);
-    }
-    if (map.getLayer(`${y}:line`)) {
-      // Fade the ordinary roads a little so highlights stand out; tunnels are drawn fainter.
-      const dim = (opts.showNew || opts.showUp) && y !== baseYear ? 0.75 : 1;
-      map.setPaintProperty(`${y}:line`, "line-opacity", ["case", ["==", ["get", "tunnel"], "yes"], 0.45 * dim, dim]);
-    }
-    while (map._years.length > MAX_LOADED_YEARS) {
-      const old = map._years.find((v) => v !== y);
-      if (old === undefined) break;
-      removeYear(map, old);
-    }
+    if (map.getGlobalState().year !== y) map.setGlobalStateProperty("year", y);
+    const later = y !== baseYear;   // nothing is "new" or "upgraded" in the first snapshot
+    setVis(map, "roads:casing", side.roads);
+    setVis(map, "roads:line", side.roads);
+    setVis(map, "roads:label", side.roads);
+    setVis(map, "roads:up", side.roads && opts.showUp && later);
+    setVis(map, "roads:new-glow", side.roads && opts.showNew && later);
+    setVis(map, "roads:new", side.roads && opts.showNew && later);
+    // Fade the ordinary roads a little so highlights stand out; tunnels are drawn fainter.
+    const dim = (opts.showNew || opts.showUp) && later ? 0.75 : 1;
+    map.setPaintProperty("roads:line", "line-opacity", ["case", ["==", ["get", "tunnel"], "yes"], 0.45 * dim, dim]);
     setOverlay(map, side);
   }
 
@@ -224,18 +239,20 @@
     const first = fy <= baseYear
       ? `In the first snapshot (1 Jan ${baseYear}), so mapped in ${baseYear - 1} or earlier`
       : `First in the 1 Jan ${fy} snapshot, so added to OSM during ${fy - 1}`;
-    const badge = p.change === "new"
-      ? `<span class="badge" style="background:${NEW}">New in ${side.year} snapshot</span>`
-      : p.change === "upgraded" ? `<span class="badge" style="background:${UP}">Upgraded in ${side.year} snapshot</span>` : "";
     const up = Number(p.upgraded_year);
+    const later = side.year !== baseYear;
+    const badge = later && fy === side.year
+      ? `<span class="badge" style="background:${NEW}">New in ${side.year} snapshot</span>`
+      : later && up === side.year ? `<span class="badge" style="background:${UP}">Upgraded in ${side.year} snapshot</span>` : "";
     const rows = [
-      ["Class", `${esc(CLASS_LABEL[cls] || cls)} <span style="color:#566170">(${esc(p.highway)})</span>`],
+      ["Class", esc(CLASS_LABEL[cls] || cls) + (p.highway ? ` <span style="color:#566170">(${esc(p.highway)})</span>` : "")],
       ["First seen", esc(first)],
       up > 0 && ["Upgraded", esc(`To its current class by 1 Jan ${up}, so during ${up - 1}`)],
       p.maxspeed && ["Speed limit", esc(p.maxspeed)],
       p.oneway && p.oneway !== "no" && ["One-way", esc(p.oneway)],
       p.bridge && p.bridge !== "no" && ["Bridge", esc(p.bridge)],
       p.tunnel && p.tunnel !== "no" && ["Tunnel", esc(p.tunnel)],
+      !p.highway && ["", "Zoom in for the name and details"],
     ].filter(Boolean);
     return `<div class="pop">
       <h4>${p.ref ? `<span class="ref" style="background:${refBg}">${esc(p.ref)}</span>` : ""}${esc(p.name || (p.ref ? "" : "Unnamed road"))}</h4>
@@ -250,7 +267,7 @@
     if (!side.roads) return;
     const r = matchMedia("(pointer: coarse)").matches ? 14 : 6;
     const box = [[e.point.x - r, e.point.y - r], [e.point.x + r, e.point.y + r]];
-    const layers = [`${side.year}:new`, `${side.year}:up`, `${side.year}:line`]
+    const layers = ["roads:new", "roads:up", "roads:line"]
       .filter((l) => map.getLayer(l) && map.getLayoutProperty(l, "visibility") !== "none");
     const feats = map.queryRenderedFeatures(box, { layers });
     if (!feats.length) return;
@@ -269,7 +286,7 @@
     const b = manifest.bounds;
     const map = new maplibregl.Map({
       container: "map" + id,
-      style: buildStyle(),
+      style: buildStyle(sides[id].year),
       ...(camera || { bounds: b, fitBoundsOptions: { padding: 20 } }),
       maxBounds: [[b[0] - 3, b[1] - 2], [b[2] + 3, b[3] + 2]],
       minZoom: 5,
@@ -282,14 +299,13 @@
     });
     map.touchZoomRotate.disableRotation();
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-    map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: false } }), "top-right");
+    // Phones only allow location on https, so skip the button on a plain-http LAN address.
+    if (window.isSecureContext) map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: false } }), "top-right");
     map.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-right");
-    map._years = [];
     map.on("load", () => { map._ready = true; apply(id); });
     map.on("click", (e) => onClick(id, e));
     map.on("mousemove", (e) => {
-      const y = sides[id].year;
-      const l = [`${y}:line`, `${y}:new`].filter((x) => map.getLayer(x));
+      const l = ["roads:line", "roads:new"].filter((x) => map.getLayer(x));
       const hit = sides[id].roads && l.length && map.queryRenderedFeatures([[e.point.x - 3, e.point.y - 3], [e.point.x + 3, e.point.y + 3]], { layers: l }).length;
       map.getCanvas().style.cursor = hit ? "pointer" : "";
     });
@@ -511,7 +527,9 @@
     years = manifest.years;
     if (!years.length) return fail("years.json lists no years. Run <code>./pipeline.sh</code>.");
     baseYear = manifest.base_year || years[0].year;
+    if (!manifest.roads) return fail("years.json is from an older version. Run <code>./pipeline.sh</code> to rebuild the tiles.");
     overlays = [...(CFG.overlays || []), ...(CFG.extraOverlays || [])];
+    basemap = await loadBasemap();
 
     const latest = years[years.length - 1].year;
     const saved = store.get("sides", null);

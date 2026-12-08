@@ -27,11 +27,12 @@ scripts/
   02_merge_clip.sh        merge history files (pairwise) and clip to the boundary
   03_snapshots.sh         1 January snapshot per year -> drivable roads only, clipped
   04_diff.py              new / upgraded detection, first_year + upgraded_year tracking
-  05_tiles.sh             tippecanoe -> tiles/roads-YYYY.pmtiles
-  06_manifest.py          tiles/years.json for the frontend
-  07_report.py            sizes, disk use, A1(M) check
+  05_versions.py          one feature per road version (year_from..year_to) -> geojson/roads.geojsonseq
+  06_tiles.sh             tippecanoe z6-10 (slim) + z11-14 (full), tile-join -> tiles/roads.pmtiles
+  07_manifest.py          tiles/years.json for the frontend
+  08_report.py            sizes, disk use, A1(M) check
 web/                      index.html, app.js, style.css, config.js, config.local.js (your MapTiler key, git-ignored),
-                          vendor/ (MapLibre 5.24.0, pmtiles 4.5.0, @protomaps/basemaps 5.7.2, fonts, sprite)
+                          vendor/ (MapLibre 5.24.0, pmtiles 4.5.0)
 data/                     git-ignored working data (see "Disk space")
   raw/ work/ snapshots/ geojson/ state/ logs/ tiles/
 ```
@@ -71,10 +72,9 @@ cp .env.example .env        # then fill in the OSM login (or drop files into dat
 | Option | Effect |
 |---|---|
 | `--force` | rebuild outputs that already exist (downloads in `data/raw/` are kept unless you delete them) |
-| `--from STEP` | start at a step: `download merge snapshots diff tiles basemap manifest report` |
+| `--from STEP` | start at a step: `download merge snapshots diff versions tiles manifest report` |
 | `--only STEP` | run just one step |
 | `--years 2018-2020` | limit the yearly steps; also `--years 2019,2021` |
-| `--no-basemap` | skip the Protomaps basemap download |
 
 Every step is idempotent: it skips outputs that already exist, writes to `*.part.*` and renames when finished,
 so an interrupted run never leaves a half-written file that looks complete. Each run logs with timings to
@@ -97,17 +97,21 @@ so an interrupted run never leaves a half-written file that looks complete. Each
    - at least 80% of its nodes were on last year's roads (it was split, joined or re-tagged);
    - at least 80% of its length lies within 10 m of last year's roads (it was redrawn with a new ID).
 
-   Anything else is **new** (`is_new=true`, `change="new"`). A same road whose class went up (e.g. trunk →
-   motorway) is `change="upgraded"`. Each road also carries `first_year` (the first snapshot it was in,
-   inherited through splits and redraws) and `upgraded_year` (the snapshot of its latest upgrade).
-   2012 is the baseline: nothing in it is "new".
-5. **tiles**: tippecanoe at zoom 6–15, one layer `roads`. It keeps `highway name ref maxspeed oneway bridge tunnel`
-   plus `class osm_id first_year upgraded_year is_new change`. Each feature has its own minzoom by class
-   (motorway/trunk z6 down to service roads z13; new and upgraded roads 2 zooms earlier), so nothing is
-   dropped to fit tile limits.
-6. **basemap**: `pmtiles extract` of the latest daily Protomaps planet build, limited to the boundary
-   (z0–15, about 280 MB). Only the tiles in our area are downloaded.
-7. **manifest**: `tiles/years.json` (years, sizes, counts of new and upgraded ways) and `tiles/boundary.geojson`.
+   Anything else is **new**: its `first_year` is this year. A same road whose class went up (e.g. trunk →
+   motorway) is **upgraded**: its `upgraded_year` is this year. `first_year` is inherited through splits and
+   redraws. 2012 is the baseline: nothing in it is "new". Output: `state/YYYY.tsv.gz` and `state/YYYY.stats.json`.
+5. **versions**: turns all the snapshots into **one** file. Each feature is one *version* of a road: one OSM way with
+   the same class, tags, `first_year` and `upgraded_year`, there from `year_from` to `year_to` (9999 = still there).
+   A way gets a new version when those change or its shape moves more than 4 m (Hausdorff distance after a 2 m
+   simplify), so added junction nodes don't count. The browser shows year Y with `year_from <= Y <= year_to`, so
+   there is one tile file for every year instead of one per year. `VERSION_PASSES=N` splits the work by way ID
+   to cap memory on big areas.
+6. **tiles**: two tippecanoe builds joined with `tile-join` into `tiles/roads.pmtiles`, one layer `roads`.
+   Zoom 6–10 is slim (`class ref osm_id first_year upgraded_year year_from year_to`, main roads only).
+   Zoom 11–14 keeps `highway name ref maxspeed oneway bridge tunnel` too; MapLibre overzooms past 14.
+   Each feature has its own minzoom by class (motorway/trunk z6 down to service roads z13). Nothing is
+   dropped to fit tile limits, because dropping is per feature and roads would flicker as the year changes.
+7. **manifest**: `tiles/years.json` (years and counts of ways, new and upgraded) and `tiles/boundary.geojson`.
 8. **report**: sizes, disk use, and the A1(M) check below.
 
 ## 3. Disk space and run time
@@ -120,8 +124,7 @@ Measured on a 4-core mini PC with 8 GB RAM, October 2026, 15 years (2012–2026)
 | Merge + clip (`work/`) | ~780 MB (merged + region history) | ~3 min, peak 1.4 GB RAM |
 | Snapshots (`snapshots/`) | 10–29 MB per year, ~300 MB total | ~15–25 s per year |
 | Diff (`geojson/`, `state/`) | 75–200 MB per year, ~2 GB total (intermediate) | ~1–2 min per year, peak ~0.8 GB RAM |
-| Tiles (`tiles/`) | see report below | ~30–60 s per year |
-| Basemap | ~280 MB | a few minutes |
+| Versions + tiles (`geojson/roads.geojsonseq`, `tiles/roads.pmtiles`) | ~2.3 GB + 91 MB | ~12 min + ~3 min |
 
 The `geojson/` folder is only an intermediate for tippecanoe. You can delete it once the tiles are built, but the
 `state/` files must stay, because the next year's diff needs them.
@@ -154,8 +157,10 @@ Great Britain, licence CC BY 3.0, attribution to NLS required) are:
 The six-inch **first** edition (1840s–80s) for England is only in NLS's own viewer. NLS doesn't publish a tile
 service for it, so it isn't included. Other XYZ layers can be added under `extraOverlays` in `config.js`.
 
-The historic overlays are the only part that needs the internet at view time. Roads, basemap, fonts and
-libraries are all served locally.
+**Background map:** [OpenFreeMap](https://openfreemap.org) Positron by default (free, no key). Its current-day
+road layers are hidden so they don't show through older years. Set `basemapStyle` in `config.js` to another
+MapLibre style URL (it needs a "Noto Sans Regular" font for road labels), or `""` for a plain background.
+Roads and libraries are served locally; road name fonts come from OpenFreeMap unless you set `glyphs`.
 
 ## 5. Adding more years
 
@@ -166,8 +171,8 @@ Each January (any time after 1 January), run:
 ```
 
 This deletes the old history downloads and merged history, downloads fresh ones and re-merges them. It then builds only
-what's missing: the new year's snapshot, diff (which needs only the previous year's `state/`) and tiles. The
-manifest then picks the new year up, and the slider extends automatically. Past years are untouched.
+what's missing: the new year's snapshot and diff (which needs only the previous year's `state/`). Then the
+versions and tiles steps rebuild `roads.pmtiles` with the new year, and the slider extends automatically.
 
 To go further back, set `START_YEAR` in `.env` (OSM in this region is thin before about 2010) and run
 `./pipeline.sh --force --from snapshots`, since every year's `first_year` depends on the baseline.
@@ -186,13 +191,13 @@ To go further back, set `START_YEAR` in `.env` (OSM in this region is thin befor
 
 ## 7. Verification: the A1(M) Leeming to Barton upgrade
 
-Run `./pipeline.sh --only report` for the table. See "Results" below for the figures at build time.
+Run `./pipeline.sh --only report` for the table. The upgraded stretch shows as **upgraded** (teal) in the 2018 and 2019 snapshots, not new.
 
 ## Attribution
 
 - Road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL, via
   [Geofabrik](https://www.geofabrik.de/).
-- Basemap: [Protomaps](https://protomaps.com), © OpenStreetMap.
+- Background map: [OpenFreeMap](https://openfreemap.org), © [OpenMapTiles](https://www.openmaptiles.org/), © OpenStreetMap.
 - Historic maps © [National Library of Scotland](https://maps.nls.uk/), CC BY 3.0, via MapTiler.
 
 ## Licence

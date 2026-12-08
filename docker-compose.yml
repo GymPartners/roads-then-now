@@ -27,9 +27,11 @@ services:
     environment:
       FORCE: ${FORCE:-0}
       YEARS: ${YEARS:-}
+      VERSION_PASSES: ${VERSION_PASSES:-1}
     volumes:
       - ./data:/data
       - ./scripts:/scripts:ro
+      - ./tests:/tests:ro
     working_dir: /data
 
   tippecanoe:

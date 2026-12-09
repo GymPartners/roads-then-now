@@ -68,7 +68,8 @@ started=$SECONDS
 if (( REFRESH )); then
   # Past years' snapshots don't change, so only the downloads and merged history are redone.
   log "refresh: removing history downloads and merged history"
-  rm -f data/raw/*-internal.osh.pbf data/work/merged.osh.pbf data/work/region.osh.pbf
+  rm -f data/raw/*-internal.osh.pbf data/raw/*.part data/raw/*.part.version \
+    data/work/merged.osh.pbf data/work/region.osh.pbf
 fi
 log "Roads Then & Now pipeline; years: $YEARS; force=$FORCE; log: $LOG"
 active=$([[ -z "$FROM" ]] && echo 1 || echo 0)

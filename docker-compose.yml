@@ -27,7 +27,7 @@ services:
     environment:
       FORCE: ${FORCE:-0}
       YEARS: ${YEARS:-}
-      VERSION_PASSES: ${VERSION_PASSES:-1}
+      VERSION_PASSES: ${VERSION_PASSES:-}
     volumes:
       - ./data:/data
       - ./scripts:/scripts:ro

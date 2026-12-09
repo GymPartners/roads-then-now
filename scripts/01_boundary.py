@@ -36,10 +36,10 @@ merged = MultiPolygon([Polygon(p.exterior) for p in parts]).simplify(0.0005)
 
 OUT.mkdir(parents=True, exist_ok=True)
 (OUT / "boundary.geojson").write_text(json.dumps(
-    {"type": "Feature", "properties": {"name": "yorkshire-north-east"}, "geometry": mapping(merged)}))
+    {"type": "Feature", "properties": {"name": "+".join(REGIONS)}, "geometry": mapping(merged)}))
 
 with open(OUT / "boundary.poly", "w") as f:
-    f.write("yorkshire-north-east\n")
+    f.write("+".join(REGIONS) + "\n")
     for n, p in enumerate(merged.geoms if isinstance(merged, MultiPolygon) else [merged], 1):
         f.write(f"{n}\n")
         for x, y in p.exterior.coords:

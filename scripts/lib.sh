@@ -30,7 +30,11 @@ commit() { mv -f "$1" "$2"; }
 
 human_size() { numfmt --to=iec --suffix=B "$(stat -c %s "$1")"; }
 
-REGIONS=(north-yorkshire west-yorkshire south-yorkshire east-yorkshire-with-hull durham northumberland tyne-and-wear)
+# Geofabrik extracts to cover, by Geofabrik ID (GEOFABRIK_REGIONS in .env; IDs as in
+# https://download.geofabrik.de/index-v1-nogeom.json). One extract is used as it is; several are merged
+# and clipped to their joint boundary. Example (Yorkshire + North East):
+#   "north-yorkshire west-yorkshire south-yorkshire east-yorkshire-with-hull durham northumberland tyne-and-wear"
+read -r -a REGIONS <<< "${GEOFABRIK_REGIONS:-great-britain}"
 
 # Drivable highway values kept in the snapshots (footways, paths, cycleways, bridleways, steps,
 # tracks, busways and construction/proposed are left out).

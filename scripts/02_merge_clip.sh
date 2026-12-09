@@ -7,6 +7,13 @@ source /scripts/lib.sh
 W=/data/work
 mkdir -p "$W"
 
+# Outputs from another area must not be mixed in: stop if the area changed, unless --force.
+area="${REGIONS[*]}"
+if [[ -s "$W/boundary.geojson" && "$(cat "$W/area.txt" 2>/dev/null)" != "$area" ]]; then
+  [[ "$FORCE" == "1" ]] || die "the area changed from '$(cat "$W/area.txt" 2>/dev/null || echo unknown)' to '$area'. Run ./pipeline.sh --force --from merge to rebuild everything for the new area."
+  rm -f "$W/boundary.geojson" "$W/boundary.poly" "$W/bounds.json" "$W/merged.osh.pbf" "$W/region.osh.pbf"
+fi
+
 if need_build "$W/boundary.geojson"; then
   timed "boundary" python3 /scripts/01_boundary.py "${REGIONS[*]}"
 fi
@@ -17,6 +24,16 @@ for r in "${REGIONS[@]}"; do
   [[ -s "$f" ]] || die "missing $f (run the download step or drop the file into data/raw/)"
   inputs+=("$f")
 done
+
+printf '%s' "$area" > "$W/area.txt"
+
+if (( ${#inputs[@]} == 1 )); then
+  # One extract (e.g. Great Britain): it already is the area, so use it as it is. No merge or clip.
+  # Metadata such as user names never reaches the output: every snapshot is written without it.
+  ln -sfn "../raw/$(basename "${inputs[0]}")" "$W/region.osh.pbf"
+  log "done  single extract: region.osh.pbf -> $(basename "${inputs[0]}")"
+  exit 0
+fi
 
 if need_build "$W/merged.osh.pbf"; then
   # Merge two files at a time: osmium holds ~600 MB of read-ahead per open input, so merging

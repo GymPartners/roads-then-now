@@ -1,6 +1,6 @@
 # Roads Then & Now
 
-The drivable road network of **Yorkshire and the North East of England** as it was in OpenStreetMap on
+The drivable road network of **Great Britain** (or any Geofabrik area) as it was in OpenStreetMap on
 **1 January of every year from 2012 to now**, with a year slider, "new that year" highlighting, and historic
 Ordnance Survey maps from the National Library of Scotland to compare against.
 
@@ -17,14 +17,14 @@ Ordnance Survey maps from the National Library of Scotland to compare against.
 docker-compose.yml        web (Caddy, always on) + tools / tippecanoe / pmtiles (pipeline only)
 pipeline.sh               single entry point (see below); Makefile has shortcuts
 Caddyfile                 static hosting, range requests, cache headers
-.env                      OSM login for Geofabrik + START_YEAR (git-ignored; see .env.example)
+.env                      OSM login, area, START_YEAR (git-ignored; see .env.example)
 docker/                   tools.Dockerfile (osmium-tool 1.18, pyosmium 4, shapely 2.1, Geofabrik
                           oauth client), tippecanoe.Dockerfile (felt/tippecanoe 2.79.0)
 scripts/
   lib.sh                  logging, timing, skip-if-built/--force, drivable highway list, year list
   00_download.sh          Geofabrik internal-server download (+ public .poly files)
   01_boundary.py          union of the region .poly files -> boundary.geojson/.poly
-  02_merge_clip.sh        merge history files (pairwise) and clip to the boundary
+  02_merge_clip.sh        one extract: used as it is; several: merged (pairwise) and clipped
   03_snapshots.sh         1 January snapshot per year -> drivable roads only, clipped
   04_diff.py              new / upgraded detection, first_year + upgraded_year tracking
   05_versions.py          one feature per road version (year_from..year_to) -> geojson/roads.geojsonseq
@@ -40,10 +40,16 @@ data/                     git-ignored working data (see "Disk space")
 ## 1. Getting the Geofabrik history files
 
 Full-history extracts (`.osh.pbf`) contain mappers' user names, so Geofabrik only offers them on its internal
-server to logged-in OpenStreetMap users. Geofabrik has no "north-east" extract. The region is these seven
-county extracts (Teesside is split between north-yorkshire and durham):
+server to logged-in OpenStreetMap users. The area is set by Geofabrik ID in `.env` (IDs are in
+[Geofabrik's index](https://download.geofabrik.de/index-v1-nogeom.json)):
 
-`north-yorkshire  west-yorkshire  south-yorkshire  east-yorkshire-with-hull  durham  northumberland  tyne-and-wear`
+```
+GEOFABRIK_REGIONS=great-britain          # the default
+# or several, merged and clipped together, e.g. Yorkshire and the North East:
+# GEOFABRIK_REGIONS="north-yorkshire west-yorkshire south-yorkshire east-yorkshire-with-hull durham northumberland tyne-and-wear"
+```
+
+The download links are read from that index, so they keep working when Geofabrik moves files.
 
 **Automatic:** put your OSM login in `.env`:
 
@@ -53,14 +59,14 @@ OSM_PASSWORD=...
 ```
 
 The download step runs Geofabrik's `oauth_cookie_client.py` (pinned commit, inside the tools container),
-gets a cookie valid for about 48 hours and fetches the seven files. The password goes through a private temp file,
+gets a cookie valid for about 48 hours and fetches the files. A broken download resumes on the next run. The password goes through a private temp file,
 never the command line. If you signed up to OSM with Google or GitHub, set a password in your OSM settings first.
 
-**Manual:** log in at <https://osm-internal.download.geofabrik.de/> and download
-`europe/united-kingdom/england/<county>-internal.osh.pbf` for each county into `data/raw/`. The pipeline
+**Manual:** log in at <https://osm-internal.download.geofabrik.de/> and save each history file as
+`data/raw/<id>-internal.osh.pbf` (for example `great-britain-internal.osh.pbf`). The pipeline
 skips the download for any file already there. The `.poly` boundary files are public and fetched automatically.
 
-User metadata (user names, IDs, changesets) is stripped at the merge step, so it never reaches the snapshots or tiles.
+User metadata (user names, IDs, changesets) never reaches the snapshots or tiles: every snapshot is written without it.
 
 ## 2. Running the pipeline
 
@@ -82,10 +88,10 @@ so an interrupted run never leaves a half-written file that looks complete. Each
 
 ### What each step does
 
-1. **download**: the seven `*-internal.osh.pbf` files plus `.poly` files.
-2. **merge**: unions the `.poly` files into one boundary and runs `osmium merge --with-history`. The merge is
-   pairwise because merging all seven at once needs about 7 GB of RAM. Then
-   `osmium extract --with-history -s complete_ways` clips to the boundary, keeping version and timestamp only.
+1. **download**: the `*-internal.osh.pbf` history file(s) plus `.poly` boundary files.
+2. **merge**: makes the boundary from the `.poly` file(s). With one extract (such as Great Britain) the history
+   file is used as it is. With several, it runs `osmium merge --with-history` pairwise (merging seven at once
+   needs about 7 GB of RAM), then `osmium extract --with-history -s complete_ways` clips to the boundary.
 3. **snapshots**: for each year, `osmium time-filter region.osh.pbf YYYY-01-01T00:00:00Z`, then
    `osmium tags-filter w/highway=<drivable>`, then a second boundary clip. The second clip is needed because history
    extracts carry old versions of ways that were elsewhere at the time (one had a 2012 version in Oslo).
@@ -104,7 +110,7 @@ so an interrupted run never leaves a half-written file that looks complete. Each
    the same class, tags, `first_year` and `upgraded_year`, there from `year_from` to `year_to` (9999 = still there).
    A way gets a new version when those change or its shape moves more than 4 m (Hausdorff distance after a 2 m
    simplify), so added junction nodes don't count. The browser shows year Y with `year_from <= Y <= year_to`, so
-   there is one tile file for every year instead of one per year. `VERSION_PASSES=N` splits the work by way ID
+   there is one tile file for every year instead of one per year. `VERSION_PASSES=N` (default: one pass per 80 MB of snapshot) splits the work by way ID
    to cap memory on big areas.
 6. **tiles**: two tippecanoe builds joined with `tile-join` into `tiles/roads.pmtiles`, one layer `roads`.
    Zoom 6–10 is slim (`class ref osm_id first_year upgraded_year year_from year_to`, main roads only).

@@ -24,6 +24,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
 import shapely
 
 import importlib.util
@@ -36,7 +37,7 @@ SNAP, STATE, OUT = Path("/data/snapshots"), Path("/data/state"), Path("/data/geo
 SHAPE_M = 4.0
 SIMPLIFY_M = 2.0
 OPEN_END = 9999
-PASSES = int(os.environ.get("VERSION_PASSES") or 1)
+PASSES = 1   # set in main(): VERSION_PASSES, or about one pass per 80 MB of the latest snapshot
 FORCE = os.environ.get("FORCE") == "1"
 # Default minzoom per class index (see diff.CLASSES).
 MINZOOM = [diff.CLASSES[c][1] for c in diff.CLASS_NAMES]
@@ -56,13 +57,24 @@ def read_state(year, p):
     return first
 
 
-def local_line(coords):
+def pack(coords):
+    """Coordinates as int32 1e-7 degrees (OSM's own precision) in a bytes object: compact and hashable."""
+    return np.round(np.asarray(coords, dtype=np.float64) * 1e7).astype(np.int32).tobytes()
+
+
+def unpack(b):
+    return np.frombuffer(b, dtype=np.int32).reshape(-1, 2) / 1e7
+
+
+def local_line(b):
     """Project to metres around the way's own latitude (good enough anywhere in GB)."""
-    kx = 111320.0 * math.cos(math.radians(coords[0][1]))
-    return shapely.LineString([(x * kx, y * 110574.0) for x, y in coords])
+    a = unpack(b)
+    kx = 111320.0 * math.cos(math.radians(a[0, 1]))
+    return shapely.linestrings(a[:, 0] * kx, a[:, 1] * 110574.0)
 
 
 def same_shape(a, b):
+    """a, b: packed coordinates."""
     if a == b:
         return True
     la, lb = local_line(a), local_line(b)
@@ -79,11 +91,12 @@ def write(out, way_id, v, year_to):
         props["upgraded_year"] = up_year
     out.write(json.dumps({
         "type": "Feature", "tippecanoe": {"minzoom": MINZOOM[cls]}, "properties": props,
-        "geometry": {"type": "LineString", "coordinates": [[round(x, 6), round(y, 6)] for x, y in coords]},
+        "geometry": {"type": "LineString", "coordinates": [[round(x, 6), round(y, 6)] for x, y in unpack(coords).tolist()]},
     }, separators=(",", ":"), ensure_ascii=False) + "\n")
 
 
 def main():
+    global PASSES
     base = int(os.environ.get("START_YEAR") or 2012)
     years = list(range(base, time.gmtime().tm_year + 1))
     years = [y for y in years if (SNAP / f"roads-{y}.osm.pbf").exists()]
@@ -92,6 +105,8 @@ def main():
     missing = [y for y in range(years[0], years[-1] + 1) if y not in years]
     if years[0] != base or missing:
         sys.exit(f"versions: snapshots must run without gaps from {base}; missing {missing or [base]}")
+    PASSES = int(os.environ.get("VERSION_PASSES") or 0) or max(
+        1, math.ceil((SNAP / f"roads-{years[-1]}.osm.pbf").stat().st_size / 80e6))
     final, counts = OUT / "roads.geojsonseq", STATE / "versions.json"
     inputs = [STATE / f"{y}.tsv.gz" for y in years] + [SNAP / f"roads-{y}.osm.pbf" for y in years]
     newest = max(f.stat().st_mtime for f in inputs + [Path(__file__)])
@@ -111,9 +126,8 @@ def main():
                 t1 = time.time()
                 first = read_state(year, p)
                 seen = set()
-                for way_id, cls, tags, _nodes, coords in diff.read_ways(year):
-                    if way_id % PASSES != p:
-                        continue
+                mine = None if PASSES == 1 else (lambda w, p=p: w % PASSES == p)
+                for way_id, cls, tags, _nodes, coords in diff.read_ways(year, mine):
                     fy, uy = first.get(way_id, (year, 0))
                     attrs = (cls, tuple(sorted(tags.items())), fy, uy)
                     seen.add(way_id)
@@ -124,6 +138,7 @@ def main():
                     if year != base and uy == year:
                         c["upgraded"] += 1
                     v = open_v.get(way_id)
+                    coords = pack(coords)
                     if v is not None:
                         if v[0] == attrs and same_shape(v[1], coords):
                             continue          # same version carries on
@@ -144,7 +159,8 @@ def main():
     counts_part.rename(counts)
     part.rename(final)
     log(f"done  versions: {total['versions']} versions for {years[0]}-{years[-1]} "
-        f"({total['closed changed']} changed, {total['closed gone']} removed) in {time.time() - t0:.0f}s")
+        f"({total['closed changed']} changed, {total['closed gone']} removed), {PASSES} pass(es), "
+        f"in {time.time() - t0:.0f}s, peak {diff.peak_mb():.0f} MB")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,24 @@ Ordnance Survey maps from the National Library of Scotland to compare against.
 > In the early years especially, most of that is mappers filling in roads that already existed (2012–2014
 > and 2020–2021 had big mapping drives), not new construction. Treat "new" as "new on the map".
 
+## Quick start: run the map without building it
+
+You need Docker. Every January a ready-built data set for Great Britain is published under
+[Releases](../../releases).
+
+```bash
+git clone https://github.com/GymPartners/roads-then-now.git && cd roads-then-now
+mkdir -p data/tiles && cd data/tiles
+gh release download --pattern '*'        # or download the release files by hand into data/tiles/
+cd ../.. && docker compose up -d web      # then open http://localhost:4026/
+```
+
+Set `ROADS_PORT=8080` (in the shell or `.env`) to use another port. The historic OS maps need a free
+[MapTiler](https://cloud.maptiler.com/) key in `web/config.local.js`; everything else works without one.
+Any static server that supports HTTP range requests works too (Python's `http.server` does not).
+
+To build the data yourself, for Great Britain or any other Geofabrik area, read on.
+
 ## What's where
 
 ```
@@ -32,6 +50,10 @@ scripts/
   07_manifest.py          tiles/years.json for the frontend
   08_report.py            sizes, disk use, A1(M) check
   09_places.py            towns and villages for the search box -> tiles/places.json
+tools/
+  release.sh              publish data/tiles as a GitHub Release
+  yearly.sh               refresh + release, for the yearly timer
+  install-timer.sh        systemd timer: tools/yearly.sh at 03:00 on 3 January
 web/                      index.html, app.js, style.css, config.js, config.local.js (your MapTiler key, git-ignored),
                           vendor/ (MapLibre 5.24.0, pmtiles 4.5.0)
 data/                     git-ignored working data (see "Disk space")

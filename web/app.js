@@ -289,7 +289,7 @@
       style: buildStyle(sides[id].year),
       ...(camera || { bounds: b, fitBoundsOptions: { padding: 20 } }),
       maxBounds: [[b[0] - 3, b[1] - 2], [b[2] + 3, b[3] + 2]],
-      minZoom: 5,
+      minZoom: 6,                                  // the road tiles start at zoom 6
       maxZoom: 18,
       hash: id === "A" ? "map" : false,
       attributionControl: { compact: true, customAttribution: OSM_CREDIT },

@@ -14,12 +14,19 @@ years = [{"year": int(y), **{k: c.get(k, 0) for k in ("ways", "new", "upgraded")
          for y, c in sorted(counts.items(), key=lambda kv: int(kv[0]))]
 
 shutil.copy(WORK / "boundary.geojson", TILES / "boundary.geojson")
+bounds = json.loads((WORK / "bounds.json").read_text())["bounds"]
+# Geofabrik's shapes take in open sea (the GB one reaches Rockall), so frame the map on the places.
+if (TILES / "places.json").exists():
+    pts = json.loads((TILES / "places.json").read_text())["p"]
+    if pts:
+        xs, ys = [r[1] for r in pts], [r[2] for r in pts]
+        bounds = [round(min(xs), 4), round(min(ys), 4), round(max(xs), 4), round(max(ys), 4)]
 roads = TILES / "roads.pmtiles"
 manifest = {
     "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     "base_year": base,
     "snapshot": "1 January, 00:00 UTC",
-    "bounds": json.loads((WORK / "bounds.json").read_text())["bounds"],
+    "bounds": bounds,
     "roads": roads.name,
     "bytes": roads.stat().st_size,
     "places": "places.json" if (TILES / "places.json").exists() else None,

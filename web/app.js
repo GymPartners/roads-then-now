@@ -413,8 +413,39 @@
     applyAll();
   }
 
+  // Play steps one year at a time, and only once every map has drawn the year it shows. A fixed timer
+  // ran ahead of slow phones: the map fell years behind and kept going after Stop while it caught up.
+  const PLAY_STEP_MS = 1500;
+  let playRun = 0;
+
+  function mapsDrawn() {
+    const ms = [maps.A, comparing && maps.B].filter(Boolean);
+    // "idle" fires after the next frame that leaves nothing to load; the repaint makes sure there is one.
+    return Promise.all(ms.map((m) => new Promise((done) => {
+      const t = setTimeout(done, 15000);           // never hang play on a map that won't settle
+      m.once("idle", () => { clearTimeout(t); done(); });
+      m.triggerRepaint();
+    })));
+  }
+
+  function startPlay(first, last) {
+    const run = ++playRun;
+    playTimer = true;
+    const step = async () => {
+      const t = performance.now();
+      await mapsDrawn();
+      if (run !== playRun) return;
+      await new Promise((r) => setTimeout(r, Math.max(0, PLAY_STEP_MS - (performance.now() - t))));
+      if (run !== playRun) return;
+      const y = sides[editing].year;
+      setYear(y >= last ? first : y + 1);
+      step();
+    };
+    step();
+  }
+
   function stopPlay() {
-    clearInterval(playTimer);
+    playRun++;                                     // any step still waiting sees this and stops
     playTimer = null;
     $("play").classList.remove("on");
     $("play").textContent = "▶";
@@ -447,10 +478,7 @@
       $("play").classList.add("on");
       $("play").textContent = "❚❚";
       if (sides[editing].year >= last) setYear(first);
-      playTimer = setInterval(() => {
-        const y = sides[editing].year;
-        setYear(y >= last ? first : y + 1);
-      }, 1500);
+      startPlay(first, last);
     });
     document.addEventListener("keydown", (e) => {
       if (e.target.closest("input, select, textarea, dialog")) return;

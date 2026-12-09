@@ -31,6 +31,7 @@ scripts/
   06_tiles.sh             tippecanoe z6-10 (slim) + z11-14 (full), tile-join -> tiles/roads.pmtiles
   07_manifest.py          tiles/years.json for the frontend
   08_report.py            sizes, disk use, A1(M) check
+  09_places.py            towns and villages for the search box -> tiles/places.json
 web/                      index.html, app.js, style.css, config.js, config.local.js (your MapTiler key, git-ignored),
                           vendor/ (MapLibre 5.24.0, pmtiles 4.5.0)
 data/                     git-ignored working data (see "Disk space")
@@ -78,7 +79,7 @@ cp .env.example .env        # then fill in the OSM login (or drop files into dat
 | Option | Effect |
 |---|---|
 | `--force` | rebuild outputs that already exist (downloads in `data/raw/` are kept unless you delete them) |
-| `--from STEP` | start at a step: `download merge snapshots diff versions tiles manifest report` |
+| `--from STEP` | start at a step: `download merge snapshots diff versions tiles places manifest report` |
 | `--only STEP` | run just one step |
 | `--years 2018-2020` | limit the yearly steps; also `--years 2019,2021` |
 
@@ -117,8 +118,11 @@ so an interrupted run never leaves a half-written file that looks complete. Each
    Zoom 11–14 keeps `highway name ref maxspeed oneway bridge tunnel` too; MapLibre overzooms past 14.
    Each feature has its own minzoom by class (motorway/trunk z6 down to service roads z13). Nothing is
    dropped to fit tile limits, because dropping is per feature and roads would flicker as the year changes.
-7. **manifest**: `tiles/years.json` (years and counts of ways, new and upgraded) and `tiles/boundary.geojson`.
-8. **report**: sizes, disk use, and the A1(M) check below.
+7. **places**: `tiles/places.json` for the search box: cities, towns, suburbs, villages and hamlets from the
+   newest OSM data, each with its county (or Scotland / Wales, from Geofabrik's region shapes) and, for
+   villages and suburbs, the nearest town. Bigger places (more roads nearby) sort first.
+8. **manifest**: `tiles/years.json` (years and counts of ways, new and upgraded) and `tiles/boundary.geojson`.
+9. **report**: sizes, disk use, and the A1(M) check below.
 
 ## 3. Disk space and run time
 
@@ -192,6 +196,8 @@ To go further back, set `START_YEAR` in `.env` (OSM in this region is thin befor
 - **Compare side by side**: a second synced map with a draggable divider. Use Left/Right to choose which side
   the controls edit; each side can be any year, any historic map, or both (e.g. 1885 OS vs 2026 roads, or 2012
   vs 2026).
+- **Search** (magnifier, or press `/`): towns and villages are built in; postcodes are looked up with
+  [postcodes.io](https://postcodes.io), so a postcode you type is sent there. Back closes the search.
 - Click or tap a road for its name, ref, class, first snapshot year, upgrade year, and a link to its OSM history.
 - On phones the controls are a bottom sheet; tap the grab bar to expand it.
 

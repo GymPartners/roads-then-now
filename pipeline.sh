@@ -9,11 +9,11 @@
 #   ./pipeline.sh --refresh          fetch fresh history files (e.g. each January), then build only
 #                                    what's missing, such as the new year
 #
-# Steps: download merge snapshots diff versions tiles manifest report
+# Steps: download merge snapshots diff versions tiles places manifest report
 set -euo pipefail
 cd "$(dirname "$0")"
 
-STEPS=(download merge snapshots diff versions tiles manifest report)
+STEPS=(download merge snapshots diff versions tiles places manifest report)
 FORCE=0 FROM="" ONLY="" YEARS_ARG="" REFRESH=0
 
 while (( $# )); do
@@ -61,6 +61,7 @@ step_snapshots() { run tools bash /scripts/03_snapshots.sh; }
 step_diff()      { run tools python3 /scripts/04_diff.py; }
 step_versions()  { run tools python3 /scripts/05_versions.py; }
 step_tiles()     { run tippecanoe bash /scripts/06_tiles.sh; }
+step_places()    { run tools python3 /scripts/09_places.py; }
 step_manifest()  { run tools python3 /scripts/07_manifest.py; }
 step_report()    { run tools python3 /scripts/08_report.py; }
 

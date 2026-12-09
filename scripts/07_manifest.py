@@ -22,6 +22,7 @@ manifest = {
     "bounds": json.loads((WORK / "bounds.json").read_text())["bounds"],
     "roads": roads.name,
     "bytes": roads.stat().st_size,
+    "places": "places.json" if (TILES / "places.json").exists() else None,
     "years": years,
 }
 part = TILES / "years.part.json"

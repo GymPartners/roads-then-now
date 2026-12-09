@@ -303,6 +303,9 @@
     if (window.isSecureContext) map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: false } }), "top-right");
     map.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-right");
     map.on("load", () => { map._ready = true; apply(id); });
+    // Touching the map puts the search away so it doesn't cover the map.
+    map.on("dragstart", () => closeSearch());
+    map.on("click", () => closeSearch());
     map.on("click", (e) => onClick(id, e));
     map.on("mousemove", (e) => {
       const l = ["roads:line", "roads:new"].filter((x) => map.getLayer(x));
@@ -389,8 +392,8 @@
     $("year").value = s.year;
     $("yearLabel").textContent = s.year;
     $("yearSub").textContent = s.year === baseYear
-      ? `1 Jan ${s.year} · first snapshot, ${fmt(e && e.ways)} ways`
-      : `1 Jan ${s.year} · ${fmt(e && e.new)} new · ${fmt(e && e.upgraded)} upgraded`;
+      ? `1 Jan · first snapshot, ${fmt(e && e.ways)} roads`
+      : `1 Jan · ${fmt(e && e.new)} new · ${fmt(e && e.upgraded)} upgraded`;
     $("showRoads").checked = s.roads;
     $("showNew").checked = opts.showNew;
     $("showUp").checked = opts.showUp;
@@ -429,7 +432,7 @@
     ticks.style.height = "14px";
     for (let y = first; y <= last; y++) {
       if ((y - first) % step && y !== last) continue;
-      if (y !== last && last - y < step) continue;
+      if (y !== last && last - y < 2) continue;    // keep labels apart near the end
       const t = document.createElement("span");
       t.textContent = y;
       t.style.cssText = `position:absolute;left:${((y - first) / (last - first || 1)) * 100}%;transform:translateX(-50%)`;
@@ -508,6 +511,158 @@
     $("caveatClose").addEventListener("click", () => { $("caveatBanner").hidden = true; store.set("caveatSeen", true); });
   }
 
+  // ---------- place search ----------
+
+  // Towns and villages come from places.json (built from OSM, loaded on first use). Postcodes go to
+  // postcodes.io, only when the text looks like a postcode and the user picks it or presses Enter.
+  const KIND_LABEL = ["City", "Town", "Suburb", "Village", "Hamlet"];
+  const KIND_ZOOM = [11, 13, 14, 14, 15];
+  const PC_FULL = /^[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i;
+  const PC_OUT = /^[A-Z]{1,2}\d[A-Z\d]?$/i;
+  let places = null, placesLoad = null, marker = null, results = [], active = -1;
+  let searchSeq = 0, searchHistory = false, caveatWasShown = false;
+
+  // "King's Lynn" -> "kings lynn", "Ynys Môn" -> "ynys mon".
+  const norm = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/['\u2019]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+
+  function loadPlaces() {
+    if (!placesLoad) {
+      placesLoad = fetch(TILES + (manifest.places || "places.json") + "?v=" + encodeURIComponent(manifest.generated || ""))
+        .then((r) => (r.ok ? r.json() : { p: [] }))
+        .then((d) => { places = d.p.map(([name, lon, lat, k, near, area, size]) => ({ name, lon, lat, k, near, area, size: size || 0, n: norm(name) })); })
+        .catch(() => { places = []; });
+    }
+    return placesLoad;
+  }
+
+  function findPlaces(q) {
+    const n = norm(q);
+    if (!n || !places) return [];
+    const starts = [], words = [];
+    for (const p of places) {
+      if (p.n.startsWith(n)) starts.push(p);
+      else if (p.n.includes(" " + n)) words.push(p);
+    }
+    // Exact name first, then cities, towns, suburbs, villages, hamlets; bigger places first in each.
+    const order = (a, b) => (a.n === n ? 0 : 1) - (b.n === n ? 0 : 1) || a.k - b.k || b.size - a.size || a.name.localeCompare(b.name);
+    return [...starts.sort(order), ...words.sort(order)].slice(0, 8);
+  }
+
+  function showResults(items, msg) {
+    results = items;
+    active = items.length ? 0 : -1;
+    const ul = $("searchResults");
+    ul.innerHTML = items.map((r, i) => `<li role="option"${i === active ? ' class="active"' : ""}><button type="button" data-i="${i}">
+        <b>${esc(r.label)}</b><small>${esc(r.sub)}</small></button></li>`).join("")
+      + (msg ? `<li class="msg">${esc(msg)}</li>` : "");
+  }
+
+  function updateResults() {
+    const q = $("searchInput").value.trim();
+    if (!q) return showResults([]);
+    searchSeq++;                                   // any postcode reply still on its way is now stale
+    const items = findPlaces(q).map((p) => ({
+      label: p.name, place: p,
+      sub: KIND_LABEL[p.k] + (p.near ? ` near ${p.near}` : "") + (p.area ? `, ${p.area}` : ""),
+    }));
+    // A full postcode goes first. A district ("YO7", but also road numbers like "M6") goes after any places.
+    const pc = q.toUpperCase().replace(/\s+/g, " ");
+    if (PC_FULL.test(q)) items.unshift({ label: pc, sub: "Postcode", postcode: pc });
+    else if (PC_OUT.test(q)) items.push({ label: pc, sub: "Postcode district", postcode: pc });
+    showResults(items, places === null ? "Loading places…" : items.length ? "" : "No match in the area this map covers.");
+  }
+
+  function goTo(lon, lat, zoom) {
+    const map = maps.A;
+    if (marker) marker.remove();
+    marker = new maplibregl.Marker({ color: "#1d2733" }).setLngLat([lon, lat]).addTo(map);
+    map.flyTo({ center: [lon, lat], zoom, speed: 1.6 });
+  }
+
+  async function pick(r) {
+    if (!r) return;
+    if (r.place) {
+      await closeSearch();
+      return goTo(r.place.lon, r.place.lat, KIND_ZOOM[r.place.k]);
+    }
+    const full = PC_FULL.test(r.postcode);
+    const seq = ++searchSeq;
+    showResults([], "Finding postcode…");
+    try {
+      const res = await fetch(`https://api.postcodes.io/${full ? "postcodes" : "outcodes"}/${encodeURIComponent(r.postcode)}`,
+        { signal: AbortSignal.timeout(8000) });
+      const d = res.ok ? await res.json() : null;
+      if (seq !== searchSeq) return;                // the user moved on: don't move the map now
+      const lon = d && d.result && d.result.longitude, lat = d && d.result && d.result.latitude;
+      if (lon == null || lat == null) return showResults([], `${r.postcode} not found.`);
+      await closeSearch();
+      goTo(lon, lat, full ? 16 : 13);
+    } catch {
+      if (seq === searchSeq) showResults([], "Postcode search is not available right now.");
+    }
+  }
+
+  function openSearch() {
+    if (!$("search").hidden) return;
+    $("search").hidden = false;
+    $("titlebar").hidden = true;
+    caveatWasShown = !$("caveatBanner").hidden;
+    $("caveatBanner").hidden = true;
+    $("searchInput").focus();
+    $("searchInput").select();                     // typing replaces the last search
+    // The phone's Back button closes search instead of leaving the page.
+    history.pushState({ search: true }, "");
+    searchHistory = true;
+    loadPlaces().then(updateResults);
+  }
+
+  // Resolves once the history entry from openSearch is gone. Moving the map before that would let the
+  // Back step restore the old map position from the URL.
+  function closeSearch(fromBack) {
+    if ($("search").hidden) return Promise.resolve();
+    searchSeq++;
+    $("search").hidden = true;
+    $("titlebar").hidden = false;
+    $("caveatBanner").hidden = !caveatWasShown;
+    $("searchInput").blur();
+    if (searchHistory) {
+      searchHistory = false;
+      if (fromBack !== true) {                     // drop the entry openSearch added
+        return new Promise((done) => {
+          const t = setTimeout(done, 500);
+          window.addEventListener("popstate", () => { clearTimeout(t); done(); }, { once: true });
+          history.back();
+        });
+      }
+    }
+    return Promise.resolve();
+  }
+
+  function initSearch() {
+    const input = $("searchInput");
+    $("searchBtn").addEventListener("click", openSearch);
+    $("searchClose").addEventListener("click", () => closeSearch());
+    window.addEventListener("popstate", () => closeSearch(true));
+    input.addEventListener("input", updateResults);
+    $("searchForm").addEventListener("submit", (e) => { e.preventDefault(); pick(results[Math.max(active, 0)]); });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") return closeSearch();
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && results.length) {
+        e.preventDefault();
+        active = (active + (e.key === "ArrowDown" ? 1 : -1) + results.length) % results.length;
+        [...$("searchResults").querySelectorAll("li[role=option]")].forEach((li, i) => li.classList.toggle("active", i === active));
+      }
+    });
+    $("searchResults").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-i]");
+      if (b) pick(results[Number(b.dataset.i)]);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "/" && !e.target.closest("input, select, textarea, dialog")) { e.preventDefault(); openSearch(); }
+    });
+  }
+
   // ---------- start ----------
 
   function fail(msg) {
@@ -540,6 +695,7 @@
     };
 
     initControls();
+    initSearch();
     initDivider();
     makeMap("A");
     updateUI();
